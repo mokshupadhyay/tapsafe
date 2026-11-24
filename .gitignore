@@ -27,3 +27,4 @@ dist-ssr
 .firebase/
 test-results/
 playwright-report/
+*.y4m

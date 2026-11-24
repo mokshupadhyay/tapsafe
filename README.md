@@ -17,6 +17,20 @@ Card terminals show the amount on a small screen and expect you to tap. A blind 
 5. Every result shows which model answered and how long it took.
 6. If the terminal asks for the wrong amount, TapSafe can **write a short note for the shop manager or card issuer**. Only the amounts, shop name and time go to the cloud, never the photo.
 
+## Built to be used without looking at the screen
+TapSafe was tested the way a blind user would use it: keyboard only, with a fake camera, a stubbed microphone and a recorded speech engine (see `e2e-blind-user/`).
+
+- **Every control is reachable by keyboard and screen reader**, including *Upload photo* and *photograph the bill*, which were not before. There is a skip link, and each section has a heading.
+- **Say the amount instead of typing it.** *Say the amount* uses Chrome's speech recognition (on the device when the language pack is installed) and understands "180", "642 rupees 50 paise", "two thousand five hundred", "one lakh", and the casual "one eighty". It reads the amount back, and says so when the wording could be read two ways. If the speech is unclear it asks again and never guesses.
+- **A mistyped amount is never ignored.** "18O" (a letter O) is refused with a message tied to the field, because a lenient parser would have read it as ₹18. Scanning is blocked until the amount is fixed or cleared.
+- **Hands-free scanning.** *Start camera* announces how to hold the phone and then looks for the screen by itself. It tells you when the picture is too dark, has glare or is blurry, and reads as soon as it is steady. If a frame is clearly black it stops and tells you to find light or ask the cashier, instead of making you wait. A *Light* button appears on phones that can turn on the torch.
+- **Nothing fails silently.** Camera denied, no camera, camera busy, a corrupt photo, microphone denied, a stalled on-device model: each gives a spoken and screen-reader alert that says what to do next. If Gemini Nano takes longer than 75 seconds, TapSafe says so and asks before using the cloud; it never implies the amount is fine.
+- **Focus stays where you are.** Buttons that are busy stay focusable (`aria-disabled`), and after you answer the cloud question, focus moves to the result.
+- **Settings are remembered.** *Speak results aloud* has a note to turn it off if you use a screen reader, which already reads each result.
+- **Contrast.** An automated audit (axe-core, WCAG 2.2 AA) passes in light and dark mode; it found and we fixed low-contrast primary buttons and badges.
+
+**What is not done.** Nobody who is blind has tested TapSafe yet, and the checks above are not a replacement for that. Gemini Nano runs only in desktop Chrome, so on a phone TapSafe uses the cloud path (with consent). The camera-quality thresholds were calibrated on the sample screens, not on a physical device. Voice entry understands English with rupees. Reads on the device took about 4–5 seconds once warm and 12–19 seconds for the first read in a fresh browser (more when the computer is busy).
+
 ## Why hybrid
 | | On-device (Gemini Nano in Chrome) | Cloud (Gemini via Firebase AI Logic) |
 |---|---|---|
@@ -70,6 +84,12 @@ flowchart LR
 | The dispute-note prompt contains only extracted facts, never image data | `src/lib/bill.test.ts` (`letterPrompt`) |
 | No photo is sent to the cloud without consent (unless the user turns on auto-send) | `src/App.tsx` consent step; video _todo_ |
 | Works offline on device | video _todo_ |
+| An unclear typed amount is refused, never read as a different number ("18O" must not become 18) | `src/lib/expected.test.ts` |
+| Spoken amounts ("one eighty", "180 rupees 50 paise", "one lakh") are parsed, and unclear speech returns nothing | `src/lib/expected.test.ts` |
+| Dark, glare and blurry frames are detected | `src/lib/quality.test.ts` |
+| A stalled on-device model times out and the user is asked before the cloud is used | `src/lib/timeout.test.ts`, `e2e-blind-user/c-hang.mjs` |
+| The whole flow works by keyboard with a fake camera and microphone, in real Chrome with Gemini Nano | `e2e-blind-user/a-journey.mjs`, `b-problems.mjs` |
+| No axe-core violations (WCAG 2.2 AA, light and dark) | `e2e-blind-user/d-axe.mjs` |
 
 ## Run it
 Needs **Google Chrome on desktop**, version 139 or later, for on-device Gemini Nano (Brave and other Chromium browsers don't ship Nano).

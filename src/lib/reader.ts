@@ -32,6 +32,27 @@ async function run(model: GenerativeModel, image: { base64: string; mimeType: st
   return { reading: parseReading(result.response.text()), source, ms };
 }
 
+/** A first read can take ~20 s while Gemini Nano loads; beyond this we assume it is stuck rather than keep a listener waiting in silence. */
+export const DEVICE_TIMEOUT_MS = 75_000;
+
+export class DeviceTimeoutError extends Error {
+  constructor() {
+    super("The on-device model is taking too long.");
+    this.name = "DeviceTimeoutError";
+  }
+}
+
+/** Rejects with `onTimeout()` if `p` hasn't settled in `ms`. The late result, if any, is ignored. */
+export function withTimeout<T>(p: Promise<T>, ms: number, onTimeout: () => Error): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(onTimeout()), ms);
+    p.then(
+      (v) => { clearTimeout(t); resolve(v); },
+      (e) => { clearTimeout(t); reject(e); },
+    );
+  });
+}
+
 /** Step 1, every scan: Gemini Nano on the device (the SDK falls back to cloud only if Nano isn't available). */
 export async function readOnDevice(image: { base64: string; mimeType: string }): Promise<ReadResult> {
   if (!cloudConfigured && (await nanoStatus()) !== "available") {
@@ -39,7 +60,9 @@ export async function readOnDevice(image: { base64: string; mimeType: string }):
       "This browser can't run the on-device model, and the cloud isn't set up in this build. Open TapSafe in Google Chrome on a computer.",
     );
   }
-  return run(deviceFirstModel, image).catch((e) => Promise.reject(friendly(e, "reading the terminal")));
+  return withTimeout(run(deviceFirstModel, image), DEVICE_TIMEOUT_MS, () => new DeviceTimeoutError()).catch((e) =>
+    Promise.reject(e instanceof DeviceTimeoutError ? e : friendly(e, "reading the terminal")),
+  );
 }
 
 /** Step 2, only with the user's consent: a bigger cloud model reads the same photo. */

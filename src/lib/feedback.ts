@@ -11,6 +11,11 @@ export function speak(text: string, enabled: boolean) {
   window.speechSynthesis.speak(u);
 }
 
+/** Cut off any speech in progress (for example before listening for a spoken amount, so the microphone doesn't hear us). */
+export function stopSpeaking() {
+  if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+}
+
 let ctx: AudioContext | null = null;
 
 /** Two rising notes = OK. Three low pulses = stop. Distinct by pattern, not just pitch. */
