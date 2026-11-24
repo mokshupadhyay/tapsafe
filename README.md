@@ -74,6 +74,8 @@ flowchart LR
 ## Run it
 Needs **Google Chrome on desktop**, version 139 or later, for on-device Gemini Nano (Brave and other Chromium browsers don't ship Nano).
 
+To use the on-device model, open `chrome://flags/#prompt-api-for-gemini-nano-multimodal-input`, set it to **Enabled**, and restart Chrome. The first scan downloads the model, which can take several minutes. Until the download finishes (or if the flag is off), TapSafe answers from the cloud model instead. Google notes that the Firebase console shows no data for on-device calls, so the in-app badge ("On-device" or "Cloud") is the place to check which model answered.
+
 ```bash
 cp .env.example .env.local   # add your Firebase web config (test project)
 npm install
