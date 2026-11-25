@@ -10,6 +10,7 @@ that films a terminal screen, a stubbed microphone, and a stubbed speech engine 
 | `c-hang.mjs` | Gemini Nano stalls: the user is told after the timeout and is asked before the cloud is used |
 | `d-axe.mjs` | Automated accessibility audit (axe-core, WCAG 2.2 AA + best practice), light and dark mode, in five states |
 | `e-latest-amount.mjs` | An amount changed during hands-free scanning is the one used |
+| `f-guided.mjs` | The eyes-free flow: launch screen, voice amount and currency, aiming prompts, asking a person for help, a person reading the terminal out loud, cross-currency result |
 
 ## Run
 
@@ -22,6 +23,7 @@ node b-problems.mjs        # ONLY=dark node b-problems.mjs runs one scenario
 node c-hang.mjs
 node d-axe.mjs
 node e-latest-amount.mjs
+node f-guided.mjs
 ```
 
 Needs macOS Chrome 139+ with the Gemini Nano model already downloaded (open `chrome://on-device-internals`), and `APP_URL=https://…`

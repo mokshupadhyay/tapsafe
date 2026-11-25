@@ -45,4 +45,12 @@ describe("assessGray", () => {
     expect(assessGray([], 0, 0).verdict).toBe("dark");
     expect(assessGray(new Uint8Array(10), W, H).verdict).toBe("dark");
   });
+
+  it("does not call a small lit screen on a dark counter 'too dark'", () => {
+    const w = 160;
+    const h = 120;
+    const g = new Uint8Array(w * h).fill(5);
+    for (let y = 50; y < 70; y++) for (let x = 60; x < 100; x++) g[y * w + x] = (x + y) % 4 < 2 ? 40 : 240;
+    expect(assessGray(g, w, h).verdict).not.toBe("dark");
+  });
 });

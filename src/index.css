@@ -104,3 +104,10 @@ button[aria-disabled="true"], .button[aria-disabled="true"] { opacity: 0.45; cur
 .hint.block { display: block; margin-top: 2px; }
 #scan-h:focus { outline: none; }
 .result:focus { outline: 3px solid var(--info); outline-offset: 2px; }
+
+/* Launch screen for the installed app: one huge target, so anywhere on the screen starts TapSafe. */
+.launch { position: fixed; inset: 0; z-index: 10; display: grid; place-content: center; gap: 16px; padding: 24px; text-align: center; width: 100%; height: 100%; border: 0; border-radius: 0; background: var(--bg); color: var(--text); font-size: 1.3rem; cursor: pointer; }
+.launch .launch-title { font-size: 3rem; font-weight: 700; color: var(--accent); }
+.launch:focus-visible { outline: 6px solid var(--info); outline-offset: -10px; }
+select { font: inherit; font-size: 1.1rem; padding: 12px; border-radius: 10px; border: 2px solid var(--line); background: var(--bg); color: var(--text); width: 100%; }
+select:focus-visible { outline: 4px solid var(--info); outline-offset: 2px; }

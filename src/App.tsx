@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { adviseAim, aimScore, AIM_SPOKEN } from "./lib/aim";
 import { compare, formatMinor, parseAmount, spokenAmount } from "./lib/amount";
+import { currencyWords, parseSpokenMoney, parseYesNo, SUPPORTED_CURRENCIES } from "./lib/currency";
 import { validateExpected } from "./lib/expected";
-import { speak, stopSpeaking, tone } from "./lib/feedback";
+import { aimBeep, isSpeaking, speak, speakAndWait, stopSpeaking, tone } from "./lib/feedback";
 import { captureFrom, fileToImage, type CapturedImage } from "./lib/image";
-import { assessSource, GUIDANCE } from "./lib/quality";
+import { GUIDANCE, inspectFrame } from "./lib/quality";
+import { compareAcrossCurrencies, getRates, type Rates } from "./lib/rates";
 import { loadSettings, saveSettings } from "./lib/settings";
-import { parseSpokenAmount } from "./lib/speechAmount";
 import { listenOnce, voiceInputSupported } from "./lib/voiceInput";
 import {
   DeviceTimeoutError,
@@ -22,16 +24,21 @@ import {
 import { checkBill, type BillCheck } from "./lib/bill";
 import { drawSample, SAMPLES } from "./lib/samples";
 import { cloudConfigured, proModelName } from "./lib/firebase";
+import type { ScreenType } from "./lib/schema";
 
 type Phase = "idle" | "reading_device" | "awaiting_consent" | "reading_cloud" | "done" | "error";
 /** What a scan ended with, so the hands-free loop knows whether to keep looking. */
 type ScanStatus = "read" | "unreadable" | "consent" | "error" | "invalid" | "busy";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-/** How many unreadable attempts the hands-free loop makes before it stops and offers other ways. */
-const MAX_AUTO_MISSES = 4;
-/** After this many quality warnings the loop reads anyway, so a wrong guess about the picture can never block a scan. */
-const MAX_AUTO_WARNINGS = 3;
+/** How many unreadable attempts the hands-free loop makes before it stops and asks for a person's help. */
+const MAX_AUTO_MISSES = 3;
+/** After this many spoken instructions the loop reads anyway, so a wrong guess about the picture can never block a scan. */
+const MAX_AIM_PROMPTS = 6;
+/** If nothing has been read this long after the camera started, ask for help instead of guiding forever. */
+const AIM_TIMEOUT_MS = 75_000;
+const toField = (minor: number) => String(minor % 100 === 0 ? minor / 100 : (minor / 100).toFixed(2));
+const label = (code: string) => currencyWords(code).label;
 
 interface Outcome {
   tone: "ok" | "alert" | "info";
@@ -45,7 +52,7 @@ interface Outcome {
 interface HistoryItem {
   at: string;
   text: string;
-  source: ReadResult["source"];
+  source: ReadResult["source"] | "helper";
   ms: number;
   tone: Outcome["tone"];
 }
@@ -100,6 +107,10 @@ export default function App() {
   const [torchOn, setTorchOn] = useState(false);
   const [expected, setExpected] = useState("");
   const [listening, setListening] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [launch, setLaunch] = useState(() => new URLSearchParams(window.location.search).get("go") === "1");
+  const ratesRef = useRef<Rates | null>(null);
+  const torchRef = useRef({ supported: false, on: false });
   const [phase, setPhaseState] = useState<Phase>("idle");
   const [image, setImage] = useState<CapturedImage | null>(null);
   const [device, setDevice] = useState<ReadResult | null>(null);
@@ -108,7 +119,8 @@ export default function App() {
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [error, setError] = useState("");
   const [settings, setSettings] = useState(loadSettings);
-  const { voice, alwaysCloud } = settings;
+  const { voice, alwaysCloud, defaultCurrency } = settings;
+  const [expectedCurrency, setExpectedCurrency] = useState(settings.defaultCurrency);
   const [nano, setNano] = useState<string>("checking");
   const [progress, setProgress] = useState<number | null>(null);
   const [history, setHistory] = useState<HistoryItem[]>([]);
@@ -127,6 +139,8 @@ export default function App() {
 
   useEffect(() => {
     nanoStatus().then(setNano);
+    // Exchange rates are only used to say "about X at today's rate". Fetching early means they are ready (or saved) by scan time.
+    getRates().then((r) => (ratesRef.current = r));
   }, []);
   useEffect(() => saveSettings(settings), [settings]);
   // The consent buttons disappear once answered. Without this, keyboard and screen-reader focus would fall back to the top of the page.
@@ -161,20 +175,25 @@ export default function App() {
   const expectedInvalid = expectedState.kind === "invalid";
 
   // The expected amount a scan was started with. Samples set it and scan in the same click, so state would be stale.
-  const scanExpected = useRef<number | null>(null);
+  const scanExpected = useRef<{ minor: number | null; currency: string }>({ minor: null, currency: defaultCurrency });
+
+  const showOutcome = useCallback(
+    (o: Outcome, source: HistoryItem["source"], ms: number) => {
+      setOutcome(o);
+      setPhase("done");
+      setHelpOpen(false);
+      tone(o.tone);
+      speak(o.spoken, voice);
+      setHistory((h) => [{ at: new Date().toLocaleTimeString(), text: o.headline, source, ms, tone: o.tone }, ...h].slice(0, 8));
+    },
+    [setPhase, voice],
+  );
 
   const finish = useCallback(
     (final: ReadResult, other: ReadResult | null) => {
-      const o = describe(final, other, scanExpected.current);
-      setOutcome(o);
-      setPhase("done");
-      tone(o.tone);
-      speak(o.spoken, voice);
-      setHistory((h) =>
-        [{ at: new Date().toLocaleTimeString(), text: o.headline, source: final.source, ms: final.ms, tone: o.tone }, ...h].slice(0, 8),
-      );
+      showOutcome(describe(final, other, scanExpected.current, ratesRef.current), final.source, final.ms);
     },
-    [setPhase, voice],
+    [showOutcome],
   );
 
   const askCloud = useCallback(
@@ -203,7 +222,7 @@ export default function App() {
   );
 
   const scan = useCallback(
-    async (img: CapturedImage, expectedOverride?: number | null, auto = false): Promise<ScanStatus> => {
+    async (img: CapturedImage, expectedOverride?: { minor: number | null; currency: string }, auto = false): Promise<ScanStatus> => {
       if (phaseRef.current === "reading_device" || phaseRef.current === "reading_cloud") return "busy";
       // A typed amount we can't understand must never be quietly ignored: the result would then look like a plain reading, not a check.
       if (expectedOverride === undefined && expectedInvalid && expectedState.kind === "invalid") {
@@ -213,8 +232,9 @@ export default function App() {
         amountRef.current?.focus();
         return "invalid";
       }
-      const exp = expectedOverride !== undefined ? expectedOverride : expectedMinor;
-      scanExpected.current = exp;
+      const exp = expectedOverride !== undefined ? expectedOverride.minor : expectedMinor;
+      const expCur = expectedOverride !== undefined ? expectedOverride.currency : expectedCurrency;
+      scanExpected.current = { minor: exp, currency: expCur };
       setNotice(null);
       setImage(img);
       setDevice(null);
@@ -236,7 +256,9 @@ export default function App() {
           setPhase("idle");
           return "unreadable";
         }
-        const why = needsSecondOpinion(d, exp);
+        // Different currencies can't be compared digit for digit, so an amount that "differs" is not a reason for a cloud second opinion.
+        const readCur = d.reading.currency || parseAmount(d.reading.amountText)?.currency || "";
+        const why = needsSecondOpinion(d, readCur && readCur !== expCur ? null : exp);
         if (!why) {
           finish(d, null);
           return readable ? "read" : "unreadable";
@@ -268,7 +290,7 @@ export default function App() {
         return "error";
       }
     },
-    [alwaysCloud, askCloud, expectedInvalid, expectedMinor, expectedState, finish, setPhase, voice],
+    [alwaysCloud, askCloud, expectedCurrency, expectedInvalid, expectedMinor, expectedState, finish, setPhase, voice],
   );
 
   async function scanBill(file: File) {
@@ -282,7 +304,8 @@ export default function App() {
       setBill({ ...r, check });
       const currency = r.bill.currency || "INR";
       if (check.totalMinor !== null && r.bill.readable && check.adds_up) {
-        setExpected(String(check.totalMinor % 100 === 0 ? check.totalMinor / 100 : (check.totalMinor / 100).toFixed(2)));
+        setExpected(toField(check.totalMinor));
+        if (SUPPORTED_CURRENCIES.includes(currency)) setExpectedCurrency(currency);
         tone(check.flags.length ? "info" : "ok");
         speak(
           `The bill total is ${spokenAmount(check.totalMinor, currency)}, and the lines add up.` +
@@ -308,16 +331,16 @@ export default function App() {
 
   async function writeLetter() {
     const final = cloud ?? device;
-    const exp = scanExpected.current;
+    const exp = scanExpected.current.minor;
     if (!final || exp === null) return;
     const amt = parseAmount(final.reading.amountText);
-    const currency = final.reading.currency || amt?.currency || "INR";
+    const currency = final.reading.currency || amt?.currency || scanExpected.current.currency;
     setLetterBusy(true);
     try {
       const text = await draftLetter({
         merchant: final.reading.merchant || bill?.bill.merchant || "",
         when: new Date().toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }),
-        expected: formatMinor(exp, currency),
+        expected: formatMinor(exp, scanExpected.current.currency),
         charged: amt ? formatMinor(amt.minor, currency) : final.reading.amountText,
         screenType: final.reading.screenType,
       });
@@ -356,20 +379,39 @@ export default function App() {
 
   // The hands-free loop outlives renders. It must always call the latest scan/announce (current expected amount, voice setting),
   // never the ones from when it started.
+  const toggleTorchRef = useRef<(on: boolean) => Promise<boolean>>(async () => false);
+  const askForHelpRef = useRef<(why: string) => void>(() => {});
   const scanRef = useRef(scan);
   useEffect(() => {
     scanRef.current = scan;
   });
 
-  /** Hands-free: look at the camera, say what's wrong with the picture, and read as soon as it's good enough. */
+  /**
+   * Hands-free and eyes-free: look at the camera, guide the phone toward the terminal (spoken directions plus a beep that rises
+   * as the aim improves), and read as soon as the screen is in view and steady. If reading keeps failing, ask for a person's help.
+   */
   const startAuto = useCallback(() => {
     const token = ++autoToken.current;
     setAutoOn(true);
     (async () => {
-      let warnings = 0;
+      let prompts = 0;
       let misses = 0;
-      let lastGuide = "";
-      await sleep(1200);
+      let readyStreak = 0;
+      let lastSpoken = "";
+      let lastSpokenAt = 0;
+      let torchTried = false;
+      const started = Date.now();
+      const say = (text: string) => {
+        const now = Date.now();
+        // The same instruction is only repeated every few seconds, so a still phone isn't nagged.
+        if (text === lastSpoken && now - lastSpokenAt < 6000) return false;
+        lastSpoken = text;
+        lastSpokenAt = now;
+        prompts++;
+        announceRef.current(text);
+        return true;
+      };
+      await sleep(900);
       while (autoToken.current === token) {
         const v = videoRef.current;
         if (!v || !streamRef.current) break;
@@ -382,20 +424,56 @@ export default function App() {
           await sleep(300);
           continue;
         }
-        const q = assessSource(v);
-        if (q.verdict === "dark" && warnings >= MAX_AUTO_WARNINGS) {
-          // A black frame can't be read, and sending it to the model only makes the user wait. Say what to do instead.
-          announceRef.current("It's still too dark to read. Turn on a light, use the Light button if you have one, or ask the cashier to read the amount out.");
+        if (Date.now() - started > AIM_TIMEOUT_MS) {
+          askForHelpRef.current("I haven't been able to read the terminal.");
           break;
         }
-        if (q.verdict !== "ok" && warnings < MAX_AUTO_WARNINGS) {
-          warnings++;
-          const text = GUIDANCE[q.verdict];
-          if (text !== lastGuide) announceRef.current(text);
-          lastGuide = text;
+        const { quality: q, aim, measured } = inspectFrame(v);
+        const guiding = measured && prompts < MAX_AIM_PROMPTS;
+
+        if (q.verdict === "dark" && measured) {
+          // Someone who can't see can't find the light button, so switch the light on for them when the phone has one.
+          if (!torchTried && torchRef.current.supported && !torchRef.current.on) {
+            torchTried = true;
+            await toggleTorchRef.current(true);
+            await sleep(1200);
+            continue;
+          }
+          if (!guiding) {
+            askForHelpRef.current("It's still too dark to read.");
+            break;
+          }
+          say(GUIDANCE.dark);
           await sleep(2600);
           continue;
         }
+        if (q.verdict === "glare" && guiding) {
+          say(GUIDANCE.glare);
+          await sleep(2600);
+          continue;
+        }
+
+        const advice = measured ? adviseAim(aim) : "ready";
+        if (!isSpeaking()) aimBeep(aimScore(aim));
+        if (advice !== "ready" && guiding) {
+          readyStreak = 0;
+          say(AIM_SPOKEN[advice]);
+          await sleep(isSpeaking() ? 2200 : 900);
+          continue;
+        }
+        if (q.verdict === "blurry" && guiding) {
+          readyStreak = 0;
+          say("The picture is blurry. Hold the phone still.");
+          await sleep(1800);
+          continue;
+        }
+        // In view and sharp: wait for one more steady frame, then read.
+        if (guiding && ++readyStreak < 2) {
+          if (readyStreak === 1) say("Hold still.");
+          await sleep(500);
+          continue;
+        }
+        if (!guiding && prompts >= MAX_AIM_PROMPTS && misses === 0) announceRef.current("I'll try reading it now.");
         let status: ScanStatus;
         try {
           status = await scanRef.current(captureFrom(v), undefined, true);
@@ -405,13 +483,13 @@ export default function App() {
         if (autoToken.current !== token) break;
         if (status === "unreadable") {
           misses++;
-          warnings = 0;
+          readyStreak = 0;
           if (misses >= MAX_AUTO_MISSES) {
-            announceRef.current("I still can't read the amount. Try Upload photo, or photograph the bill, or ask the cashier to read it out.");
+            askForHelpRef.current("I still can't read the amount.");
             break;
           }
-          if (misses === 1) announceRef.current("Looking for the amount. Keep the phone steady.");
-          else if (misses === 2) announceRef.current("Still looking. Try moving a little closer, or tilt the phone to avoid glare.");
+          prompts = Math.max(0, prompts - 3); // give the aiming guidance another turn
+          announceRef.current(misses === 1 ? "I couldn't read it. Keep the phone steady and I'll try again." : "Still looking. Try moving a little closer, or tilt the phone to avoid glare.");
           await sleep(1500);
           continue;
         }
@@ -429,14 +507,11 @@ export default function App() {
     setCameraOn(false);
     setTorchOn(false);
     setTorchSupported(false);
+    torchRef.current = { supported: false, on: false };
   }
 
-  async function toggleCamera() {
-    if (cameraOn) {
-      stopCamera();
-      announce("Camera off.");
-      return;
-    }
+  /** Opens the camera and starts the hands-free loop. Resolves false (after speaking the reason) if the camera can't be used. */
+  async function startCamera(): Promise<boolean> {
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new DOMException("no camera api", "NotSupportedError");
       const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: 1280 } });
@@ -449,8 +524,10 @@ export default function App() {
       setCameraOn(true);
       const caps = (stream.getVideoTracks()[0]?.getCapabilities?.() ?? {}) as { torch?: boolean };
       setTorchSupported(caps.torch === true);
-      announce("Camera on. Hold the phone about 20 centimetres from the terminal screen. I'll read it when the picture is steady.");
+      torchRef.current = { supported: caps.torch === true, on: false };
+      announce("Camera on. Hold the phone about 20 centimetres from the terminal screen. I'll guide you: listen for the beep, it gets higher as you aim better.");
       startAuto();
+      return true;
     } catch (e) {
       const name = (e as DOMException).name;
       const msg =
@@ -462,19 +539,38 @@ export default function App() {
               ? "The camera is being used by another app. Close it and try again, or use Upload photo."
               : "The camera couldn't start. Use Upload photo or a sample screen.";
       fail(msg);
+      return false;
     }
   }
 
-  async function toggleTorch() {
-    const track = streamRef.current?.getVideoTracks()[0];
-    if (!track) return;
-    try {
-      await track.applyConstraints({ advanced: [{ torch: !torchOn } as MediaTrackConstraintSet] });
-      setTorchOn(!torchOn);
-      announce(torchOn ? "Light off." : "Light on.");
-    } catch {
-      fail("This camera can't switch its light on.");
+  async function toggleCamera() {
+    if (cameraOn) {
+      stopCamera();
+      announce("Camera off.");
+      return;
     }
+    await startCamera();
+  }
+
+  /** Switch the torch on or off. `quiet` is for when the app does it on its own: it still says so. */
+  async function setTorch(on: boolean): Promise<boolean> {
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track) return false;
+    try {
+      await track.applyConstraints({ advanced: [{ torch: on } as MediaTrackConstraintSet] });
+      torchRef.current.on = on;
+      setTorchOn(on);
+      announce(on ? "Light on." : "Light off.");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  useEffect(() => {
+    toggleTorchRef.current = setTorch;
+  });
+  async function toggleTorch() {
+    if (!(await setTorch(!torchOn))) fail("This camera can't switch its light on.");
   }
 
   useEffect(
@@ -485,27 +581,137 @@ export default function App() {
     [],
   );
 
-  /** Say the amount instead of typing it, then read back what was understood. */
-  async function sayAmount() {
-    if (listening) return;
+  /** Nobody could read the terminal by camera: say so and offer the two ways a person can help. */
+  const askForHelp = useCallback(
+    (why: string) => {
+      setHelpOpen(true);
+      const text = `${why} Ask someone nearby to help. They can read the amount out loud to you, or take a photo of the terminal. Press "Someone is reading it to me" or "Upload photo".`;
+      setNotice({ text, tone: "info" });
+      tone("info");
+      speak(text, voice);
+    },
+    [voice],
+  );
+  useEffect(() => {
+    askForHelpRef.current = askForHelp;
+  });
+
+  /**
+   * Say the amount (and currency) instead of typing it, then read back what was understood.
+   * Resolves "set" when an amount was understood ("unsure" when a guess about the currency or wording should be confirmed),
+   * "skip" when the person said to skip, "retry" when it wasn't understood and "failed" when listening itself failed (already spoken).
+   */
+  async function askAmount(): Promise<"set" | "unsure" | "skip" | "failed" | "retry"> {
+    if (listening) return "failed";
     stopSpeaking();
     setNotice(null);
     setListening(true);
-    setAnnouncement("Listening. Say the amount now.");
+    setAnnouncement("Listening. Say the amount and the currency now.");
     tone("info");
     try {
       const heard = await listenOnce();
-      let parsed = null as ReturnType<typeof parseSpokenAmount>;
+      if (heard.transcripts.some((t) => /\b(skip|no amount|don'?t know|not sure|nothing)\b/i.test(t))) {
+        announce("Okay, no amount. I'll just read the terminal.");
+        return "skip";
+      }
+      let parsed = null as ReturnType<typeof parseSpokenMoney>;
       for (const t of heard.transcripts) {
-        parsed = parseSpokenAmount(t);
+        parsed = parseSpokenMoney(t, defaultCurrency);
         if (parsed) break;
       }
       if (!parsed) {
-        return fail(`I heard "${heard.transcripts[0]}", but I couldn't turn that into an amount. Press Say the amount and try again, like one eighty, or 642 rupees 50 paise.`);
+        fail(`I heard "${heard.transcripts[0]}", but I couldn't turn that into an amount. Try again, like one eighty, or 12 dollars, or 642 rupees 50 paise.`);
+        return "retry";
       }
-      setExpected(String(parsed.minor % 100 === 0 ? parsed.minor / 100 : (parsed.minor / 100).toFixed(2)));
+      setExpected(toField(parsed.minor));
+      setExpectedCurrency(parsed.currency);
       tone("ok");
-      announce(`You expect ${spokenAmount(parsed.minor, "INR")}. ${parsed.casual ? "If that isn't right, press Say the amount and say it again. " : ""}Now point at the terminal.`);
+      const notes: string[] = [];
+      if (parsed.dollarGuess) notes.push("I assumed US dollars. If that's wrong, say the country, like Australian dollars.");
+      else if (!parsed.currencyStated) notes.push(`I assumed ${label(parsed.currency)}.`);
+      if (parsed.casual) notes.push("If that isn't right, press Say the amount and say it again.");
+      announce(`You expect ${spokenAmount(parsed.minor, parsed.currency)}. ${notes.join(" ")} Now point at the terminal.`.replace(/\s+/g, " "));
+      // A guessed currency or casual wording could change the answer, so in the eyes-free flow ask once by voice.
+      return parsed.dollarGuess || parsed.casual ? "unsure" : "set";
+    } catch (e) {
+      fail((e as Error).message);
+      return "failed";
+    } finally {
+      setListening(false);
+    }
+  }
+
+  /** Button handler for Say the amount. */
+  async function sayAmount() {
+    await askAmount();
+  }
+
+  /** Eyes-free start: ask the amount by voice (confirming it when it could be misheard), then open the camera and guide the aim. */
+  async function guidedStart() {
+    setLaunch(false);
+    tone("info");
+    const intro = canSay
+      ? "TapSafe. How much do you expect to pay? Say the amount and the currency, or say skip."
+      : "TapSafe. Voice entry isn't available here, so I'll just read the terminal.";
+    announce(intro);
+    await speakAndWait(intro, voice);
+    if (canSay) {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const r = await askAmount();
+        if (r === "skip") break;
+        if (r === "set") break;
+        if (r === "unsure") {
+          const q = "Is that right? Say yes or no.";
+          await speakAndWait(q, voice);
+          let answer: "yes" | "no" | null = null;
+          try {
+            const heard = await listenOnce();
+            for (const t of heard.transcripts) answer = answer ?? parseYesNo(t);
+          } catch {
+            answer = null;
+          }
+          if (answer !== "no") break; // yes, or no clear answer: carry on, the amount was already read out and can be changed
+          await speakAndWait("Okay, say the amount again.", voice);
+          continue;
+        }
+        if (attempt === 2) {
+          announce("I couldn't catch an amount, so I'll just read the terminal. Press Say the amount to set one.");
+          break;
+        }
+        await sleep(1200);
+      }
+    }
+    await startCamera();
+  }
+
+  /** A person nearby reads the terminal out loud; TapSafe understands what they say and checks it against the expected amount. */
+  async function helperReads() {
+    if (listening) return;
+    stopSpeaking();
+    autoToken.current++;
+    setAutoOn(false);
+    setNotice(null);
+    setListening(true);
+    announce("Listening. Ask the person to read the amount on the terminal out loud.");
+    tone("info");
+    try {
+      const heard = await listenOnce(12000);
+      let parsed = null as ReturnType<typeof parseSpokenMoney>;
+      for (const t of heard.transcripts) {
+        parsed = parseSpokenMoney(t, expectedCurrency);
+        if (parsed) break;
+      }
+      if (!parsed) {
+        return fail(`I heard "${heard.transcripts[0]}", but I couldn't turn that into an amount. Ask them to say just the amount, like one eighty rupees, then press Someone is reading it to me again.`);
+      }
+      scanExpected.current = { minor: expectedMinor, currency: expectedCurrency };
+      const o = outcomeFor(
+        { minor: parsed.minor, currency: parsed.currencyStated ? parsed.currency : expectedCurrency, screenType: "sale", where: "", disagreement: "", viaHelper: true },
+        scanExpected.current,
+        ratesRef.current,
+      );
+      setImage(null);
+      showOutcome(o, "helper", 0);
     } catch (e) {
       fail((e as Error).message);
     } finally {
@@ -526,6 +732,12 @@ export default function App() {
 
   return (
     <main className="app">
+      {launch && (
+        <button type="button" className="launch" autoFocus onClick={guidedStart}>
+          <span className="launch-title">TapSafe</span>
+          <span>Tap anywhere to start. I'll ask how much you expect to pay, then help you aim the camera at the card terminal.</span>
+        </button>
+      )}
       <a className="skip" href="#scan-h">
         Skip to scanning
       </a>
@@ -569,6 +781,19 @@ export default function App() {
       <section className="panel" aria-labelledby="expect-h">
         <h2 id="expect-h">1. What do you expect to pay?</h2>
         <label className="field">
+          <span>Currency</span>
+          <select value={expectedCurrency} onChange={(e) => setExpectedCurrency(e.target.value)} aria-describedby="currency-help">
+            {SUPPORTED_CURRENCIES.map((c) => (
+              <option key={c} value={c}>
+                {c} · {label(c)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p id="currency-help" className="hint">
+          If the terminal charges in another currency, TapSafe says so and converts at today's rate. A converted amount is only ever "about", never an exact match.
+        </p>
+        <label className="field">
           <span>Amount (optional)</span>
           <input
             ref={amountRef}
@@ -588,7 +813,7 @@ export default function App() {
         )}
         <p id="expect-help" className="hint">
           If you enter it, TapSafe tells you straight away whether the terminal matches.
-          {canSay && " You can also say it. Voice entry uses Chrome's speech service, on this device when it can."}
+          {canSay && " You can also say it with the currency, like 12 dollars or 642 rupees 50 paise. Voice entry uses Chrome's speech service, on this device when it can."}
         </p>
         <div className="row wrap">
           {canSay && (
@@ -681,6 +906,9 @@ export default function App() {
           )}
           {torchSupported && <button onClick={toggleTorch}>{torchOn ? "Light off" : "Light on"}</button>}
           <FileButton label="Upload photo" onFile={scanFile} />
+          <button type="button" className={helpOpen ? "primary" : undefined} aria-disabled={listening || undefined} onClick={helperReads}>
+            {listening ? "Listening…" : "Someone is reading it to me"}
+          </button>
         </div>
         {cameraOn && autoOn && (
           <p className="hint" role="status">
@@ -698,7 +926,8 @@ export default function App() {
                 onClick={() => {
                   if (busy) return;
                   setExpected(s.expected);
-                  scan(captureFrom(drawSample(s)), parseAmount(s.expected)?.minor ?? null);
+                  setExpectedCurrency("INR");
+                  scan(captureFrom(drawSample(s)), { minor: parseAmount(s.expected)?.minor ?? null, currency: "INR" });
                 }}
               >
                 {s.label}
@@ -799,6 +1028,22 @@ export default function App() {
             <span className="hint block">Using a screen reader such as VoiceOver or TalkBack? Turn this off, because it already reads each result.</span>
           </span>
         </label>
+        <label className="field">
+          <span>Default currency (for a plain number like "180")</span>
+          <select
+            value={defaultCurrency}
+            onChange={(e) => {
+              setSettings((st) => ({ ...st, defaultCurrency: e.target.value }));
+              setExpectedCurrency(e.target.value);
+            }}
+          >
+            {SUPPORTED_CURRENCIES.map((c) => (
+              <option key={c} value={c}>
+                {c} · {label(c)}
+              </option>
+            ))}
+          </select>
+        </label>
         <label className="check">
           <input type="checkbox" checked={alwaysCloud} onChange={(e) => setSettings((s) => ({ ...s, alwaysCloud: e.target.checked }))} />
           <span>Don't ask: send unclear photos to the cloud automatically</span>
@@ -811,7 +1056,7 @@ export default function App() {
           <ul className="history">
             {history.map((h, i) => (
               <li key={i} className={h.tone}>
-                <span>{h.at}</span> {h.text} <span className={`badge ${h.source}`}>{h.source === "on_device" ? "device" : "cloud"}</span>{" "}
+                <span>{h.at}</span> {h.text} <span className={`badge ${h.source}`}>{h.source === "on_device" ? "device" : h.source === "helper" ? "helper" : "cloud"}</span>{" "}
                 {h.ms} ms
               </li>
             ))}
@@ -822,16 +1067,24 @@ export default function App() {
   );
 }
 
-function describe(final: ReadResult, other: ReadResult | null, expectedMinor: number | null): Outcome {
+interface Subject {
+  minor: number;
+  currency: string;
+  screenType: ScreenType;
+  where: string;
+  disagreement: string;
+  /** A person read the amount out loud; the camera did not see it. */
+  viaHelper?: boolean;
+}
+
+function describe(final: ReadResult, other: ReadResult | null, expected: { minor: number | null; currency: string }, rates: Rates | null): Outcome {
   const r = final.reading;
   const amt = parseAmount(r.amountText);
-  const currency = r.currency || amt?.currency || "INR";
   const where = r.merchant ? ` at ${titleCase(r.merchant)}` : "";
   const disagreement =
     other && parseAmount(other.reading.amountText)?.minor !== amt?.minor
       ? ` The on-device read said ${other.reading.amountText || "nothing readable"}; the cloud read is used.`
       : "";
-
   if (!r.readable || !amt) {
     return {
       tone: "alert",
@@ -840,13 +1093,22 @@ function describe(final: ReadResult, other: ReadResult | null, expectedMinor: nu
       spoken: "I couldn't read the amount. Don't tap yet. Tilt the phone away from lights and try again.",
     };
   }
-  const said = spokenAmount(amt.minor, currency);
-  const shown = formatMinor(amt.minor, currency);
+  // A terminal that shows no currency is assumed to charge in the currency the person expects.
+  const currency = r.currency || amt.currency || expected.currency;
+  return outcomeFor({ minor: amt.minor, currency, screenType: r.screenType, where, disagreement }, expected, rates);
+}
 
-  if (r.screenType === "refund") {
+/** What to tell the person about an amount (read by camera or spoken by a helper) given what they expected. */
+function outcomeFor(s: Subject, expected: { minor: number | null; currency: string }, rates: Rates | null): Outcome {
+  const { minor, currency, where, disagreement } = s;
+  const said = spokenAmount(minor, currency);
+  const shown = formatMinor(minor, currency);
+  const helper = s.viaHelper ? " This was read out by a person, not checked by the camera." : "";
+
+  if (s.screenType === "refund") {
     return { tone: "info", headline: `Refund screen: ${shown}`, detail: `This is a refund${where}, not a payment.` + disagreement, spoken: `This is a refund screen for ${said}${where}.` };
   }
-  if (r.screenType === "tip_prompt") {
+  if (s.screenType === "tip_prompt") {
     return {
       tone: "info",
       headline: `Tip prompt on ${shown}`,
@@ -854,22 +1116,68 @@ function describe(final: ReadResult, other: ReadResult | null, expectedMinor: nu
       spoken: `The terminal is asking for a tip on ${said}${where}. Choose no tip or tell the cashier.`,
     };
   }
-
-  const verdict = compare(expectedMinor, amt.minor);
-  if (verdict === "match") {
-    return { tone: "ok", headline: `Matches: ${shown}`, detail: `The terminal shows ${shown}${where}. Safe to tap.` + disagreement, spoken: `Matches. ${said}${where}. Safe to tap.` };
+  if (s.screenType === "currency_choice") {
+    const text = `The terminal is asking which currency to pay in. Choose the shop's own currency. Paying in your home currency often adds a hidden markup.`;
+    return { tone: "info", headline: "Terminal asks which currency to pay in", detail: `${text} It shows ${shown}${where}.` + disagreement, spoken: `${text} It shows ${said}.` };
   }
-  if (verdict === "mismatch") {
-    const exp = formatMinor(expectedMinor!, currency);
+
+  // Same currency (or no amount expected): an exact comparison, to the paisa.
+  if (expected.minor === null || currency === expected.currency) {
+    const verdict = compare(expected.minor, minor);
+    if (verdict === "match") {
+      return { tone: "ok", headline: `Matches: ${shown}`, detail: `The terminal shows ${shown}${where}. Safe to tap.${helper}` + disagreement, spoken: `Matches. ${said}${where}. Safe to tap.${helper}` };
+    }
+    if (verdict === "mismatch") {
+      const exp = formatMinor(expected.minor!, currency);
+      return {
+        tone: "alert",
+        headline: `Stop: shows ${shown}, you expected ${exp}`,
+        detail: `Don't tap. ${s.viaHelper ? "You were told" : "The terminal shows"} ${shown}${where}, not ${exp}. Ask the cashier to correct it.${helper}` + disagreement,
+        spoken: `Stop. Don't tap. ${s.viaHelper ? "You were told" : "The terminal shows"} ${said}. You expected ${spokenAmount(expected.minor!, currency)}.${helper}`,
+        canDispute: true,
+      };
+    }
+    return { tone: "info", headline: `Terminal shows ${shown}`, detail: `Amount${where}: ${shown}.${helper}` + disagreement, spoken: `The terminal shows ${said}${where}.${helper}` };
+  }
+
+  // Different currencies can never match exactly (your bank's rate and fees differ), so say what it is "about" and never "safe".
+  const expSaid = spokenAmount(expected.minor, expected.currency);
+  const expShown = formatMinor(expected.minor, expected.currency);
+  const cmp = compareAcrossCurrencies(expected.minor, expected.currency, minor, currency, rates);
+  const head = `The terminal charges in ${label(currency)}: ${said}${where}. You expected ${expSaid}.`;
+  if (cmp.kind === "no_rate") {
     return {
       tone: "alert",
-      headline: `Stop: shows ${shown}, you expected ${exp}`,
-      detail: `Don't tap. The terminal shows ${shown}${where}, not ${exp}. Ask the cashier to correct it.` + disagreement,
-      spoken: `Stop. Don't tap. The terminal shows ${said}. You expected ${spokenAmount(expectedMinor!, currency)}.`,
-      canDispute: true,
+      headline: `Different currency: ${shown}, you expected ${expShown}`,
+      detail: `${head} I can't check today's exchange rate right now, so I can't tell whether it's fair. Don't tap until you've checked.${helper}` + disagreement,
+      spoken: `Stop. ${head} I can't check today's exchange rate right now, so I can't tell if it's fair. Don't tap until you've checked.${helper}`,
     };
   }
-  return { tone: "info", headline: `Terminal shows ${shown}`, detail: `Amount${where}: ${shown}.` + disagreement, spoken: `The terminal shows ${said}${where}.` };
+  const about = spokenAmount(cmp.expectedInReadMinor, currency);
+  const pct = Math.abs(Math.round(cmp.percent));
+  if (cmp.kind === "close") {
+    return {
+      tone: "info",
+      headline: `About right: ${shown} (≈ ${expShown})`,
+      detail: `${head} That is about ${about} at today's rate, so it's close. Your bank's rate and fees can add a little. Make sure you really want to pay in ${label(currency)}.${helper}` + disagreement,
+      spoken: `${head} That's about ${about} at today's rate, so it's close. Your bank's rate and fees can add a little. Make sure you want to pay in ${label(currency)}.${helper}`,
+    };
+  }
+  if (cmp.kind === "lower") {
+    return {
+      tone: "info",
+      headline: `Lower than expected: ${shown}`,
+      detail: `${head} At today's rate that would be about ${about}, so this is ${pct} percent less.${helper}` + disagreement,
+      spoken: `${head} At today's rate that would be about ${about}, so this is ${pct} percent less.${helper}`,
+    };
+  }
+  return {
+    tone: "alert",
+    headline: `Stop: ${shown} is ${pct}% above ${expShown}`,
+    detail: `${head} At today's rate that would be about ${about}, so this is ${pct} percent more. If the terminal offered a choice of currency, choose the shop's own currency.${helper}` + disagreement,
+    spoken: `Stop. ${head} At today's rate that would be about ${about}, so this is ${pct} percent more. If the terminal offered a choice of currency, choose the shop's own currency.${helper}`,
+    canDispute: true,
+  };
 }
 
 function titleCase(s: string) {

@@ -33,7 +33,7 @@ export async function stubVoice(page, reco = []) {
     window.__spoken = [];
     window.__reco = script;
     const synth = window.speechSynthesis;
-    synth.speak = (u) => window.__spoken.push(u.text);
+    synth.speak = (u) => { window.__spoken.push(u.text); setTimeout(() => u.onend && u.onend({}), 50); };
     synth.cancel = () => {};
     window.__vib = [];
     navigator.vibrate = (p) => { window.__vib.push(Array.isArray(p) ? p : [p]); return true; };

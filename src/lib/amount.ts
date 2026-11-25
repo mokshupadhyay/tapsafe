@@ -1,3 +1,5 @@
+import { currencyWords } from "./currencyNames";
+
 const SYMBOLS: Record<string, string> = { "₹": "INR", $: "USD", "€": "EUR", "£": "GBP", "¥": "JPY" };
 
 /**
@@ -44,13 +46,7 @@ export function formatMinor(minor: number, currency: string): string {
 export function spokenAmount(minor: number, currency: string): string {
   const whole = Math.floor(minor / 100);
   const frac = minor % 100;
-  const names: Record<string, [string, string]> = {
-    INR: ["rupees", "paise"],
-    USD: ["dollars", "cents"],
-    EUR: ["euros", "cents"],
-    GBP: ["pounds", "pence"],
-  };
-  const [major, small] = names[currency] ?? ["", "hundredths"];
+  const { major, minor: small } = currencyWords(currency || "INR");
   const wholeText = `${whole.toLocaleString("en-IN")}${major ? " " + major : ""}`;
   return frac ? `${wholeText} and ${frac} ${small}` : wholeText;
 }

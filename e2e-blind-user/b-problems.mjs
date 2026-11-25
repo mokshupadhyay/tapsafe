@@ -28,7 +28,7 @@ await scenario('dark room', 'dark.y4m', 9451, async (page) => {
   await page.getByRole('button', { name: 'Start camera' }).click();
   check('too-dark picture is announced (and spoken)', (await waitAnn(page, /too dark/, 20000)) && (await spoken(page)).some((s) => /too dark/.test(s)));
   check('it does not claim a result while the picture is dark', /Nothing scanned yet|Looking for the terminal/.test(await resultText(page)), (await resultText(page)).slice(0, 60));
-  check('if it stays dark it stops, does not send a black frame to the model, and says what to do (light, or ask the cashier)', await waitAnn(page, /still too dark to read.*cashier/, 60000), (await announcer(page)).slice(0, 120));
+  check('if it stays dark it stops, does not send a black frame to the model, and asks someone nearby to help', await page.waitForFunction(() => window.__spoken.some((t) => /still too dark to read\. Ask someone nearby to help/.test(t)), null, { timeout: 90000 }).then(() => true, () => false), (await spoken(page)).slice(-1)[0]?.slice(0, 120));
   check('no endless loop: "Scan automatically" is offered again', (await page.getByRole('button', { name: 'Scan automatically' }).count()) === 1);
   await page.getByRole('button', { name: 'Read amount' }).click();
   let r = await waitResult(page);
@@ -39,7 +39,7 @@ await scenario('dark room', 'dark.y4m', 9451, async (page) => {
 
 await scenario('blurry picture', 'blurry.y4m', 9452, async (page) => {
   await page.getByRole('button', { name: 'Start camera' }).click();
-  check('a blurry picture is announced with "hold steady" advice', await waitAnn(page, /blurry.*Hold the phone steady/, 20000), (await announcer(page)).slice(0, 100));
+  check('a blurry picture is announced with "hold the phone still" advice', await waitAnn(page, /blurry.*Hold the phone still/, 20000), (await announcer(page)).slice(0, 100));
 });
 
 await scenario('camera denied', null, 9453, async (page) => {

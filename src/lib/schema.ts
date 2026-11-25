@@ -5,6 +5,7 @@ export const SCREEN_TYPES = [
   "pin_entry",
   "approved",
   "declined",
+  "currency_choice",
   "other",
 ] as const;
 export type ScreenType = (typeof SCREEN_TYPES)[number];
@@ -41,7 +42,7 @@ Look at the photo of the terminal's screen and report exactly what it shows.
 - amountText: the payment amount exactly as printed (keep symbols, commas and decimals). Empty string if no amount is visible.
 - currency: ISO 4217 code (INR, USD, EUR, GBP...) if a symbol or code is visible, else empty string.
 - merchant: shop name if shown, else empty string.
-- screenType: sale, refund, tip_prompt, pin_entry, approved, declined, or other.
+- screenType: sale, refund, tip_prompt, pin_entry, approved, declined, currency_choice (the terminal asks which currency to pay in, for example the shop's currency or your home currency), or other.
 - readable: false if glare, blur or angle stops you reading the amount with certainty.
 - confidence: 0 to 1, how sure you are the amount is exactly right.
 Never guess digits. If any digit is unclear, set readable to false.`;
