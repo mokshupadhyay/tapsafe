@@ -1105,6 +1105,33 @@ function outcomeFor(s: Subject, expected: { minor: number | null; currency: stri
   const shown = formatMinor(minor, currency);
   const helper = s.viaHelper ? " This was read out by a person, not checked by the camera." : "";
 
+  if (s.screenType === "declined") {
+    return {
+      tone: "alert",
+      headline: `Declined: ${shown}`,
+      detail: `The terminal says the payment was declined${where}. Don't tap again until the cashier explains.` + disagreement,
+      spoken: `The terminal says the payment was declined${where}. Don't tap again. Ask the cashier what happened.`,
+    };
+  }
+  if (s.screenType === "approved") {
+    // Already paid: never "safe to tap". If the amount isn't what was expected, that is the one thing worth saying loudly.
+    if (expected.minor !== null && currency === expected.currency && expected.minor !== minor) {
+      const exp = formatMinor(expected.minor, currency);
+      return {
+        tone: "alert",
+        headline: `Approved for ${shown}, you expected ${exp}`,
+        detail: `The terminal says approved for ${shown}${where}, which is not the ${exp} you expected. The payment has already gone through. Ask the cashier about it now.` + disagreement,
+        spoken: `The terminal says approved for ${said}${where}. That is not what you expected, which was ${spokenAmount(expected.minor, currency)}. The payment has already gone through. Ask the cashier about it now.`,
+        canDispute: true,
+      };
+    }
+    return {
+      tone: "info",
+      headline: `Approved: ${shown}`,
+      detail: `The terminal says the payment of ${shown}${where} was approved. It has already gone through.` + disagreement,
+      spoken: `The terminal says approved for ${said}${where}. The payment has already gone through.`,
+    };
+  }
   if (s.screenType === "refund") {
     return { tone: "info", headline: `Refund screen: ${shown}`, detail: `This is a refund${where}, not a payment.` + disagreement, spoken: `This is a refund screen for ${said}${where}.` };
   }

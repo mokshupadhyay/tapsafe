@@ -40,6 +40,12 @@ describe("spokenAmount", () => {
     expect(spokenAmount(64250, "INR")).toBe("642 rupees and 50 paise");
     expect(spokenAmount(180000, "INR")).toBe("1,800 rupees");
   });
+  it("says one of something in the singular", () => {
+    expect(spokenAmount(100, "EUR")).toBe("1 euro");
+    expect(spokenAmount(101, "USD")).toBe("1 US dollar and 1 cent");
+    expect(spokenAmount(100, "JPY")).toBe("1 yen");
+    expect(spokenAmount(201, "EUR")).toBe("2 euros and 1 cent");
+  });
 });
 
 describe("parseReading", () => {

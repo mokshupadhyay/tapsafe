@@ -42,13 +42,21 @@ export function formatMinor(minor: number, currency: string): string {
   }
 }
 
+const SAME_IN_SINGULAR = new Set(["yen", "baht", "ringgit", "pence", "fils", "satang", "rappen", "sen", "paise"]);
+
+/** "1 euro", not "1 euros". Names that don't change keep their form. */
+function singular(name: string): string {
+  const last = name.split(" ").pop() ?? name;
+  return SAME_IN_SINGULAR.has(last) || !name.endsWith("s") ? name : name.slice(0, -1);
+}
+
 /** Words a screen reader / speech synth will read clearly, e.g. "1,250 rupees and 50 paise". */
 export function spokenAmount(minor: number, currency: string): string {
   const whole = Math.floor(minor / 100);
   const frac = minor % 100;
   const { major, minor: small } = currencyWords(currency || "INR");
-  const wholeText = `${whole.toLocaleString("en-IN")}${major ? " " + major : ""}`;
-  return frac ? `${wholeText} and ${frac} ${small}` : wholeText;
+  const wholeText = `${whole.toLocaleString("en-IN")}${major ? " " + (whole === 1 ? singular(major) : major) : ""}`;
+  return frac ? `${wholeText} and ${frac} ${frac === 1 ? singular(small) : small}` : wholeText;
 }
 
 export type Verdict = "match" | "mismatch" | "no_expected" | "unreadable";

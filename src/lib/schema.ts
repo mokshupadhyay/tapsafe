@@ -43,9 +43,9 @@ Look at the photo of the terminal's screen and report exactly what it shows.
 - currency: ISO 4217 code (INR, USD, EUR, GBP...) if a symbol or code is visible, else empty string.
 - merchant: shop name if shown, else empty string.
 - screenType: sale, refund, tip_prompt, pin_entry, approved, declined, currency_choice (the terminal asks which currency to pay in, for example the shop's currency or your home currency), or other.
-- readable: false if glare, blur or angle stops you reading the amount with certainty.
+- readable: false if glare, blur or angle stops you reading the amount with certainty, or if anything (a finger, a sticker, tape, the edge of the picture) covers or hides any part of the amount, including a digit next to the currency symbol or a gap where a digit may be missing.
 - confidence: 0 to 1, how sure you are the amount is exactly right.
-Never guess digits. If any digit is unclear, set readable to false.`;
+Never guess digits. If any digit is unclear, hidden or possibly missing, set readable to false.`;
 
 export function parseReading(text: string): TerminalReading {
   const raw = JSON.parse(stripFences(text)) as Partial<TerminalReading>;
