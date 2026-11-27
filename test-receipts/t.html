@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Test receipt</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="stage">
+  <div id="root"></div>
+  <div id="hint" class="hint"></div>
+  <script type="module">
+    import { renderCase, caseById, CASES } from "./render.js";
+    const id = new URLSearchParams(location.search).get("c") || CASES[0].id;
+    const c = caseById(id);
+    const i = CASES.findIndex((x) => x.id === c.id);
+    document.title = `Test receipt ${i + 1}/${CASES.length}`;
+    document.getElementById("root").innerHTML = renderCase(c);
+    // Shrink the big amount until it fits its screen, so long amounts like ₹1,25,000.00 are never clipped.
+    document.querySelectorAll(".lcd .amt").forEach((el) => {
+      let size = parseFloat(getComputedStyle(el).fontSize);
+      while (el.offsetWidth > el.parentElement.clientWidth * 0.96 && size > 8) { size -= 1; el.style.fontSize = size + "px"; }
+    });
+    // A finger over the first digits of the amount: placed by measuring where the amount really is.
+    const finger = document.querySelector(".finger"), amt = document.querySelector(".lcd .amt");
+    if (finger && amt) {
+      const m = document.querySelector(".machine").getBoundingClientRect(), r = amt.getBoundingClientRect();
+      finger.style.width = r.width * 0.2 + "px"; finger.style.height = r.height * 1.5 + "px";
+      finger.style.left = r.left - m.left + r.width * 0.1 + "px"; finger.style.top = r.top - m.top - r.height * 0.15 + "px";
+    }
+    const exp = c.expect.tone === "ok" ? "MATCH, safe to tap" : c.expect.tone === "alert" ? "STOP, don't tap" : "Neutral: never \"safe to tap\"";
+    document.getElementById("hint").innerHTML = `<b>${i + 1}/${CASES.length} · ${c.title}</b><br>Expect to pay: <b>${c.field || "(say skip)"} ${c.cur}</b> — say: “${c.say}”<br>TapSafe should say: <b>${exp}</b>`;
+    addEventListener("keydown", (e) => {
+      if (e.key === "h" || e.key === "H") document.getElementById("hint").classList.toggle("on");
+      if (e.key === "ArrowRight" && i < CASES.length - 1) location.search = `?c=${CASES[i + 1].id}`;
+      if (e.key === "ArrowLeft" && i > 0) location.search = `?c=${CASES[i - 1].id}`;
+      if (e.key === "Escape") location.href = "./";
+    });
+  </script>
+</body>
+</html>

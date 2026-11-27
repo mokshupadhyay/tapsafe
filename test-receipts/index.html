@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TapSafe test receipts</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="wrap">
+    <h1>TapSafe test receipts</h1>
+    <p class="sub">Fake card machines and printed bills in different currencies, with right and wrong amounts. For testing only: none of these are real.</p>
+    <div class="how">
+      <b>How to test with the phone</b>
+      <ol>
+        <li>Turn the Mac screen brightness to full. Open a case below: the page shows <i>only</i> the machine, so the camera sees nothing else.</li>
+        <li>Open TapSafe on the phone. When it asks, say the amount from the “Say” column (or skip).</li>
+        <li>Hold the phone about 20 cm from the screen and follow the voice. Listen to the answer, then compare it with “TapSafe should say”.</li>
+        <li>On a case page: press <code>H</code> to show or hide the hint, <code>→</code> / <code>←</code> for the next or previous case, <code>Esc</code> for this list.</li>
+      </ol>
+    </div>
+    <div id="list"></div>
+  </div>
+  <script type="module">
+    import { CASES, GROUPS } from "./render.js";
+    const label = { ok: ["MATCH · safe to tap", "ok"], alert: ["STOP · don't tap", "alert"], info: ["Neutral · never “safe”", "info"] };
+    let html = "", n = 0;
+    GROUPS.forEach((g, gi) => {
+      const rows = CASES.filter((c) => c.group === gi).map((c) => {
+        n++;
+        const [t, cls] = label[c.expect.tone];
+        return `<tr><td class="n">${n}</td><td><b>${c.title}</b><br><small>${c.screen === "slip" ? "printed slip" : "card machine"} · shows <code>${c.amount || "no amount"}</code></small></td><td>${c.field ? `<code>${c.field} ${c.cur}</code>` : "—"}<br><small>“${c.say}”</small></td><td><span class="pill ${cls}">${t}</span></td><td><a class="open" href="t.html?c=${c.id}">Open</a></td></tr>`;
+      }).join("");
+      html += `<h2>${g}</h2><table><tr><th></th><th>Case</th><th>You expect (say)</th><th>TapSafe should say</th><th></th></tr>${rows}</table>`;
+    });
+    document.getElementById("list").innerHTML = html;
+  </script>
+</body>
+</html>
