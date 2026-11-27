@@ -1,0 +1,12 @@
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+# Firebase config for this project; copy google-services.json.example and fill it in
+app/google-services.json
+*.jks
+*.keystore
