@@ -34,6 +34,11 @@ A blind shopper cannot read the amount on a card terminal, so they have to trust
 - A larger cloud model, with a thinking level chosen per job, for bill itemising and dispute notes. If it returns a 5xx error we retry once, then fall back to the everyday cloud model.
 - Firebase App Check (reCAPTCHA Enterprise) on the cloud endpoint, and Firebase Hosting for the live app.
 
+## Works offline, on your device
+- **Website:** once Chrome has downloaded Gemini Nano, TapSafe reads the terminal with the network switched off. The demo video shows exactly that: the network is off, an overcharge is still caught, and the photo goes nowhere. The camera, the amount comparison, the voice, the sounds and the vibration all run locally. Gemini Nano needs desktop Chrome with the model downloaded (about 22 GB of free disk).
+- **Android app (honest status):** the test phone has no Gemini Nano, so today the Android app reads the terminal with the cloud half of the hybrid and needs a connection for that step. When it is offline it says so instead of guessing. The parts around it are offline-friendly: speech recognition prefers offline mode, exchange rates are cached for up to 14 days, and the phone's own voice speaks the result. Using Gemini Nano on Android phones that support it is the next step; it is not wired or claimed yet.
+- **Why it matters:** on the device the photo never leaves the phone or computer, and a shopper in a shop with poor signal still gets an answer.
+
 ## Why hybrid
 On-device is instant, works offline, is free, and the photo never leaves the phone. The cloud is better at glare, odd angles and unusual fonts, and costs money per call, so we use it only when it changes the answer. Jobs that never fit on the device (long bills, free-form notes) go straight to a larger cloud model.
 
@@ -45,7 +50,7 @@ A native Kotlin and Jetpack Compose app does the same eyes-free flow with a real
 
 ## Testing, honestly
 - Website: 111 unit tests; a keyboard-only end-to-end suite with a fake camera and stubbed speech in real Chrome with Gemini Nano; an automated axe-core audit (WCAG 2.2 AA, light and dark).
-- Android: 34 unit tests; 29 test card machines and bills photographed through the real app on a real phone with the real cloud model: **27 of 29 correct**. The other two are printed-bill photos that the app refuses with "I couldn't read the amount. Don't tap yet": it fails safe and never says "safe to tap" wrongly. The full record is `android/test-results/receipts-latest.md`.
+- Android: 34 unit tests; 29 test card machines and bills photographed through the real app on a real phone with the real cloud model: **27 of 29 correct**. The other two are printed-bill photos (which two varies between runs): the app either refuses ("I couldn't read the amount. Don't tap yet") or warns in different words, and it never said "safe to tap" on them. The full record is `android/test-results/receipts-latest.md`.
 - An automated accessibility audit of the running Android app (every control has a spoken name and a touch target of at least 48 dp). This is not a TalkBack test.
 - **Not yet tested with a blind or low-vision person.** Camera aiming was tuned on synthetic images, not on real counters.
 
@@ -63,4 +68,4 @@ Testing with blind and low-vision users, live mode that reads continuously and s
 ## Links to fill in
 - Code: https://github.com/mokshupadhyay/tapsafe (public, MIT licence)
 - Live app: https://sample-firebase-ai-app-cd689.web.app
-- Demo video (public YouTube, under 3 minutes): TODO
+- Demo video (public YouTube, 2:46): https://youtu.be/GT0RmjUqFf8
