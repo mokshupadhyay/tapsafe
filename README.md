@@ -4,7 +4,7 @@
 
 > Hear the amount on a card terminal before you tap. Built for blind and low-vision shoppers.
 
-**Hackathon:** #BuildHybridAI 2026 (Firebase AI Logic) · **Platform:** Web / Chrome · **Demo video:** _todo_ · **Live app:** https://sample-firebase-ai-app-cd689.web.app
+**Hackathon:** #BuildHybridAI 2026 (Firebase AI Logic) · **Platform:** Web / Chrome, plus an Android app (debug APK, see [android/](android/README.md)) · **Demo video:** _todo_ · **Live app:** https://sample-firebase-ai-app-cd689.web.app
 
 ## The problem
 Card terminals show the amount on a small screen and expect you to tap. A blind shopper can't read it, so they have to trust whoever is holding the terminal. An extra zero (₹1,800 instead of ₹180), a tip added without asking, or a "refund" screen that's really a sale all look the same to someone who can't see the screen.
@@ -33,6 +33,24 @@ TapSafe was tested the way a blind user would use it: keyboard only, with a fake
 - **Contrast.** An automated audit (axe-core, WCAG 2.2 AA) passes in light and dark mode; it found and we fixed low-contrast primary buttons and badges.
 
 **What is not done.** Nobody who is blind has tested TapSafe yet, and the checks above are not a replacement for that. The aiming guidance was tuned on synthetic terminal images, not a real phone or real counters. The "terminal asks which currency to pay in" screen is recognised by the model prompt but not yet tested on a real terminal. Gemini Nano runs only in desktop Chrome, so on a phone TapSafe uses the cloud path (with consent). The camera-quality thresholds were calibrated on the sample screens, not on a physical device. Voice entry understands English with rupees. Reads on the device took about 4–5 seconds once warm and 12–19 seconds for the first read in a fresh browser (more when the computer is busy).
+
+## Android app
+A native Kotlin and Jetpack Compose app in [`android/`](android/README.md) does the same eyes-free flow with a real camera: it opens talking, asks the amount and currency by voice, guides the camera with voice and beeps, reads the terminal with Firebase AI Logic and speaks the answer.
+
+What was checked, and what was not:
+
+| Check | Result |
+|---|---|
+| Website unit tests (`npm test`) | 111 pass |
+| Android unit tests (`./gradlew :app:testDebugUnitTest`) | 34 pass (amounts, spoken amounts, currencies, exchange rates, aiming, wording of every answer) |
+| 29 test receipts photographed through the real app on a OnePlus 8T with the real cloud model (`android/test-results/receipts-latest.md`) | **27 of 29 pass** on the 27 Nov run. The two failures are printed-bill photos that are refused safely (see below). |
+| Automated accessibility audit of the running app (`android/scripts/a11y-audit.mjs`) | the launch screen has 5 controls, each with a spoken name and a touch target of at least 48 dp. This is **not** a TalkBack test. |
+
+**The phone has no Gemini Nano** (a OnePlus 8T is not on Google's supported list), so on Android the app runs the cloud half of the hybrid. On-device Android inference is not wired or claimed. On-device reading is demonstrated on the website, in Chrome.
+
+**Printed bills are refused on Android, safely.** Two of three bill photos in the test set (a forgotten tax line and a US bill with a tip line) get "I couldn't read the amount. Don't tap yet", because the reading rule treats any possibly hidden digit as unreadable. It never says "safe to tap" wrongly, but it is not helpful there. On the website, bills go to the larger model instead.
+
+**Not tested with a blind or low-vision person yet.** Aiming and picture-quality limits were tuned on synthetic images, not on real counters.
 
 ## Why hybrid
 | | On-device (Gemini Nano in Chrome) | Cloud (Gemini via Firebase AI Logic) |
